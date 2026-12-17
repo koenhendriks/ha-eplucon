@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.3](https://github.com/koenhendriks/ha-eplucon/releases/2.1.3) - 2026-12-17
+
+### Fixed
+* ([#52](https://github.com/koenhendriks/ha-eplucon/pull/52)) The integration now discovers and polls zone controllers that the API reports as `zones_controller`, alongside `zones_system_controller`. If your zones were missing, reload the integration after updating to pick up the controller and its zone entities.
+
 ## [2.1.2](https://github.com/koenhendriks/ha-eplucon/releases/2.1.2) - 2026-11-20
 
 ### Fixed
