@@ -4,7 +4,7 @@ from typing import Optional, Union
 
 @dataclass
 class ZoneDTO:
-    """A single regulation zone / control panel of a zones_system_controller.
+    """A single regulation zone / control panel of a zone controller.
 
     Top-level fields come straight from the /zones API response; the remaining
     fields are extracted from the (double-encoded) ``raw_data`` JSON string.

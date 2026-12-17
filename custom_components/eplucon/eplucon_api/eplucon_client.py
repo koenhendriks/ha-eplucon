@@ -214,8 +214,7 @@ class EpluconApi:
     async def get_zones(self, module_id: int) -> list[ZoneDTO]:
         """Fetch the regulation zones / control panels of a zone controller.
 
-        Only valid for modules of type ``zones_system_controller``; other
-        module types return HTTP 406. See docs/zones-api.md.
+        See docs/zones-api.md for the supported controller types.
         """
         url = f"{self._base}/econtrol/modules/{module_id}/zones"
         _LOGGER.debug("Fetching zones for %s: %s", module_id, url)

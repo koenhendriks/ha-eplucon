@@ -70,7 +70,7 @@ These sensors are automatically created based on the real-time information avail
 
 ### Zone control panels (th-TOUCH)
 
-If your installation includes a zone controller (`zones_system_controller`), each
+If your installation includes a zone controller (`zones_system_controller` or `zones_controller`), each
 regulation zone / room is added as its own device with read-only entities:
 
 - **Temperature** (°C) and **Target Temperature** (°C)

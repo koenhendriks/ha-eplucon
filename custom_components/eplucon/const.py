@@ -65,7 +65,7 @@ MAX_SCAN_INTERVAL = 3600
 
 # Module types this integration knows how to handle.
 HEAT_PUMP_TYPES = ["heat_pump"]
-ZONE_CONTROLLER_TYPES = ["zones_system_controller"]
+ZONE_CONTROLLER_TYPES = ["zones_system_controller", "zones_controller"]
 SUPPORTED_TYPES = HEAT_PUMP_TYPES + ZONE_CONTROLLER_TYPES
 
 
