@@ -140,7 +140,7 @@ async def _update_heat_pump(client, device: DeviceDTO, hass: HomeAssistant) -> D
 
 
 async def _update_zone_controller(client, device: DeviceDTO, hass: HomeAssistant) -> DeviceDTO:
-    """Fetch the regulation zones for a zones_system_controller module."""
+    """Fetch the regulation zones for a zone controller."""
     zones = await fetch_with_retry(client.get_zones, device.id)
     _LOGGER.debug("Fetched %d zones for %s", len(zones or []), device.id)
 

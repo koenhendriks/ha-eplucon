@@ -5,6 +5,7 @@ import shutil
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.eplucon.const import (
@@ -54,6 +55,22 @@ async def set_up(hass, devices):
 
 def heat_pump(coordinator):
     return next(d for d in coordinator.data if d.id == HEAT_PUMP["id"])
+
+
+async def test_setup_discovers_zones_controller(hass, fixture_dir):
+    """An existing heat pump entry gains the previously skipped controller."""
+    controller = {**MOCK_MODULES[1], "type": "zones_controller"}
+    modules = [HEAT_PUMP, controller]
+    (fixture_dir / "get_devices.json").write_text(
+        json.dumps({"auth": True, "data": modules, "error_code": 200})
+    )
+
+    entry, _ = await set_up(hass, [HEAT_PUMP])
+
+    assert entry.data["devices"] == modules
+    assert er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{controller['id']}_zone_3221_zone_temperature"
+    )
 
 
 async def test_setup_survives_null_operation_mode_in_stored_device(hass):

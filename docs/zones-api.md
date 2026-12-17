@@ -41,9 +41,9 @@ and no session returns `419 CSRF token mismatch`.)
 }
 ```
 
-A zone controller has `type == "zones_system_controller"`. (The portal CSS also
-references a `zones_controller` type; only `zones_system_controller` was seen on
-this deployment.) Note the two identifiers per module:
+The deployment above uses `zones_system_controller`. A second type,
+`zones_controller`, was reported in [issue #51](https://github.com/koenhendriks/ha-eplucon/issues/51)
+with the same zones response format. Both use the following module identifiers.
 
 - `id` — integer module id, used in `/api/v2/econtrol/modules/{id}/…` read paths.
 - `account_module_index` — opaque hex string, used as a query parameter on the
