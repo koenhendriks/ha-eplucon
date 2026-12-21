@@ -1,5 +1,5 @@
 pytest
 pytest-cov
-pytest-homeassistant-custom-component==0.13.375
-# Match the Bluetooth constraint of the test fixture's Home Assistant 2026.10.4.
-habluetooth==7.1.2
+pytest-homeassistant-custom-component
+# The Home Assistant test fixture still patches recover_adapter, removed in v10.
+habluetooth<10
