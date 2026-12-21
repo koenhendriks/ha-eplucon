@@ -130,6 +130,22 @@ def test_binary_sensor_does_not_report_off_for_a_vanished_zone():
     assert entity.available is False
 
 
+def test_binary_sensor_distinguishes_missing_relay_data_from_off():
+    zone = make_zone(relay_state="on")
+    device = make_device([zone])
+    entity = EpluconZoneBinarySensorEntity(
+        FakeCoordinator([device]), device, zone, CALL_FOR_HEAT
+    )
+
+    entity.coordinator.data = [make_device([make_zone(relay_state=None)])]
+    assert entity.available is True
+    assert entity.is_on is None
+
+    entity.coordinator.data = [make_device([make_zone(relay_state="off")])]
+    assert entity.available is True
+    assert entity.is_on is False
+
+
 @pytest.mark.parametrize("zones", [[], None])
 def test_zone_entity_unavailable_when_controller_has_no_zones(zones):
     entity = make_sensor([make_zone()])
