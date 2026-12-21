@@ -63,6 +63,9 @@ class FakePortal:
         self.sessions: dict[str, str] = {}  # session id -> "2fa" | "ok"
         self.logins = 0
         self.codes: list[str] = []
+        self.room_tiles = {INDEX: ["5704"]}
+        self.save_types: list[str] = []
+        self.save_indexes: list[str] = []
         self.saves: list[dict] = []
         self.values: dict[str, str] = {}
         self.zone_saves: list[dict] = []
@@ -74,6 +77,7 @@ class FakePortal:
         app.router.add_get("/login", self.login_form)
         app.router.add_post("/login", self.login)
         app.router.add_post("/2fa", self.second_factor)
+        app.router.add_get("/e-control/ajax/dashboard", self.dashboard)
         app.router.add_get("/e-control/ajax/modal/{code}", self.modal)
         app.router.add_post("/e-control/ajax/send_control_data", self.save)
         app.router.add_get("/e-control/zones", self.zones)
@@ -122,26 +126,50 @@ class FakePortal:
         self.sessions[session] = "ok"
         return web.Response(text=DASHBOARD, content_type="text/html")
 
+    async def dashboard(self, request):
+        if self.state(request) != "ok":
+            return web.json_response({"message": "Unauthenticated."}, status=401)
+        index = request.query.get("account_module_index")
+        if index not in self.room_tiles:
+            return web.Response(text="")
+        html = '<div data-id="5703" data-blocktype="menu"></div>'
+        for code in self.room_tiles[index]:
+            html += (
+                f'<div data-id="{code}" data-item-id="5718" data-blocktype="module" '
+                f'class="config-tile manageable" data-target="#exampleModal{code}"></div>'
+            )
+        return web.json_response({"dashboardtiles": html})
+
     async def modal(self, request):
         state = self.state(request)
         if state is None:
             return web.json_response({"message": "Unauthenticated."}, status=401)
         if state == "2fa":
             return web.json_response({"message": ["Er is een onbekende foutmelding opgetreden"]})
-        if request.query.get("account_module_index") != INDEX:
+        if request.query.get("account_module_index") not in self.room_tiles:
             return web.Response(text="", content_type="text/html")
         code = request.match_info["code"]
-        html = mock_dialog(code).replace(
+        # Both dialogs open even when only one controls the room.
+        html = mock_dialog("5704" if code == "5703" else code)
+        if code == "5703":
+            html = html.replace("5704", "5703").replace(
+                "Kamer ingestelde temp.", "Ingestelde temp."
+            ).replace('value="22.4"', 'value="20.5"')
+        html = html.replace(
             "https://portaal.eplucon.nl", str(request.url.origin())
         )
+        html = html.replace(INDEX, request.query["account_module_index"])
         if code in self.values:
-            html = html.replace('value="60"', f'value="{self.values[code]}"')
+            initial = {"5703": "20.5", "5704": "22.4"}.get(code, "60")
+            html = html.replace(f'value="{initial}"', f'value="{self.values[code]}"')
         return web.json_response({"id": code, "html": html})
 
     async def save(self, request):
         if self.state(request) != "ok":
             return web.json_response({"message": "Unauthenticated."}, status=401)
         form = await request.post()
+        self.save_types.append(request.content_type)
+        self.save_indexes.append(request.query["account_module_index"])
         self.saves.append({key: form.getall(key) for key in form})
         self.values[form["ido"]] = form["tile_value"]
         return web.Response(text="1")
@@ -389,6 +417,63 @@ async def test_a_module_the_login_cannot_see_is_reported_without_relogin(portal,
 
 
 # --- writing -------------------------------------------------------------------
+
+
+async def test_room_setpoint_uses_each_modules_dashboard_tile(portal, session):
+    fake = await portal()
+    fake.room_tiles["second"] = ["5703"]
+    client = client_for(fake, session)
+
+    assert (await client.async_get_state(INDEX, "indoor_temperature")).value == 22.4
+    assert (await client.async_get_state("second", "indoor_temperature")).value == 20.5
+    await client.async_set_value("second", "indoor_temperature", 20.7)
+    await client.async_set_value(INDEX, "indoor_temperature", 21)
+
+    alternate, original = fake.saves
+    assert fake.save_indexes == ["second", INDEX]
+    assert fake.save_types == ["multipart/form-data", "multipart/form-data"]
+    fields = [
+        ("_token", "mock-csrf-token"), ("format", "2"), ("type", "2"),
+        ("label", "Ingestelde temp."), ("menutype", "MU"), ("blockType", "module"),
+        ("tile_value", "20.7"), ("ido", "5703"),
+    ]
+    assert all(alternate[name] == [value] for name, value in fields)
+    assert parse_qsl(alternate["dataSerialize"][0]) == fields
+    assert json.loads(alternate["data"][0]) == [
+        {"name": name, "value": value} for name, value in fields
+    ]
+    assert original["ido"] == ["5704"]
+    assert (await client.async_get_state("second", "indoor_temperature")).value == 20.7
+    assert (await client.async_get_state(INDEX, "indoor_temperature")).value == 21
+
+
+@pytest.mark.parametrize("wrong_field", ["ido", "module"])
+async def test_mismatched_room_dialog_is_never_posted(portal, session, monkeypatch, wrong_field):
+    fake = await portal()
+    client = client_for(fake, session)
+    html = mock_dialog("5704")
+    if wrong_field == "ido":
+        html = html.replace('name="ido" value="5704"', 'name="ido" value="5703"')
+    else:
+        html = html.replace(INDEX, "different")
+    monkeypatch.setattr(wc, "parse_modal", lambda key, _: parse_modal(key, html))
+    with pytest.raises(WebControlError, match="does not match"):
+        await client.async_set_value(INDEX, "indoor_temperature", 21)
+    assert not fake.saves
+
+
+@pytest.mark.parametrize("tiles", [[], ["5703", "5704"]])
+async def test_unclear_room_tile_never_writes_or_hides_boiler(portal, session, tiles):
+    fake = await portal()
+    fake.room_tiles[INDEX] = tiles
+    client = client_for(fake, session)
+
+    with pytest.raises(WebControlError):
+        await client.async_set_value(INDEX, "indoor_temperature", 21)
+    assert not fake.saves
+    states = await client.async_get_states(INDEX)
+    assert "indoor_temperature" not in states
+    assert states["boiler_temperature"].value == 60
 
 
 async def test_set_value_posts_the_dialog_like_the_browser(portal, session):
