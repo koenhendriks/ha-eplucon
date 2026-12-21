@@ -1,0 +1,7 @@
+{
+  "auth": true,
+  "data": {
+    "unit": "kwh",
+    "value": 12.5
+  }
+}

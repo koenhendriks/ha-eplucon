@@ -1,112 +1,33 @@
-from __future__ import annotations
-
-import logging
 from homeassistant.components.binary_sensor import BinarySensorEntity
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import (
-    DOMAIN,
-    MANUFACTURER,
-    BINARY_SENSORS,
-    ZONE_BINARY_SENSORS,
-)
-from .zone_entity import EpluconZoneEntity, zones_of
-
-_LOGGER = logging.getLogger(__name__)
+from .const import BINARY_SENSORS, ZONE_BINARY_SENSORS
+from .sources import discover_sources
+from .telemetry import ModuleEntity, discover
+from .zone_entity import EpluconZoneEntity
 
 
-async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
-) -> None:
-
-    coordinator = hass.data[DOMAIN][entry.entry_id]
-
-    await coordinator.async_config_entry_first_refresh()
-
-    entities: list[BinarySensorEntity] = []
-
-    for device in coordinator.data:
-        for description in BINARY_SENSORS:
-            if description.exists_fn and not description.exists_fn(device):
-                continue
-
-            entities.append(
-                EpluconBinarySensorEntity(coordinator, device, description)
-            )
-
-    # Per-zone binary sensors for zone controllers
-    for device, zone in zones_of(coordinator.data):
-        for description in ZONE_BINARY_SENSORS:
-            if description.exists_fn(zone):
-                entities.append(
-                    EpluconZoneBinarySensorEntity(coordinator, device, zone, description)
-                )
-
-    _LOGGER.debug("Adding %d binary sensor entities", len(entities))
-    async_add_entities(entities)
+async def async_setup_entry(hass, entry, async_add_entities):
+    discover_sources(entry, async_add_entities, True)
+    discover(
+        hass,
+        entry,
+        async_add_entities,
+        "binary_sensor",
+        EpluconBinarySensorEntity,
+        BINARY_SENSORS,
+        EpluconZoneBinarySensorEntity,
+        ZONE_BINARY_SENSORS,
+    )
 
 
 class EpluconZoneBinarySensorEntity(EpluconZoneEntity, BinarySensorEntity):
-    """A read-only binary sensor for a single regulation zone."""
-
     @property
     def is_on(self) -> bool | None:
         zone = self.zone
-        if zone is None or not self.entity_description.exists_fn(zone):
-            return None
-        return bool(self.entity_description.value_fn(zone))
+        return self.entity_description.value_fn(zone) if zone is not None else None
 
 
-class EpluconBinarySensorEntity(CoordinatorEntity, BinarySensorEntity):
-
-    def __init__(self, coordinator, device, description):
-
-        super().__init__(coordinator)
-        self.device = device
-        self.entity_description = description
-        self._attr_name = description.name
-        self._attr_unique_id = f"{device.id}_{description.key}"
-
-        _LOGGER.debug("Created binary sensor entity %s with unique_id %s", self._attr_name, self._attr_unique_id)
-
-
+class EpluconBinarySensorEntity(ModuleEntity, BinarySensorEntity):
     @property
-    def device_info(self):
-        return {
-            "manufacturer": MANUFACTURER,
-            "identifiers": {(DOMAIN, self.device.account_module_index)},
-        }
-
-
-    def _update_device_data(self):
-        """Update internal device data from coordinator."""
-        for updated_device in self.coordinator.data:
-            if updated_device.id == self.device.id:
-                old_value = self.entity_description.value_fn(self.device)
-                new_value = self.entity_description.value_fn(updated_device)
-                if old_value != new_value:
-                    _LOGGER.debug(
-                        "Binary Sensor %s value changed: %s -> %s",
-                        self.name, old_value, new_value
-                    )
-                self.device = updated_device
-                break
-
-
-    @property
-    def is_on(self) -> bool:
-        value = self.entity_description.value_fn(self.device)
-        return bool(value)
-
-    def _handle_coordinator_update(self) -> None:
-        for updated_device in self.coordinator.data:
-            if updated_device.id == self.device.id:
-                self.device = updated_device
-                break
-
-        super()._handle_coordinator_update()
+    def is_on(self) -> bool | None:
+        return self.value()

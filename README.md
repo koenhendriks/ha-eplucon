@@ -50,19 +50,99 @@ To use this integration, you will need an API token from Eplucon. Follow these s
 
 1. Go to **Settings** > **Devices & Services** > **Add Integration**.
 2. Search for "Eplucon" and select it.
-3. Enter your API token and complete the setup.
+3. Enter your API token and complete the setup. Alternatively, leave the
+   token blank and explicitly request a token using your portal login. Eplucon
+   returns an existing active token or creates one. The integration stores
+   only that token for API access. Web control has separate credentials.
 
 ### Step 3: Sensors and Entities
 
 After successful setup, Home Assistant will automatically add the available sensors. You can find them under the **Devices & Services** section in Home Assistant.
 
+## API readings and polling
+
+Both the original controller and TH-Touch 2.0 are detected automatically. Existing
+module and zone IDs stay the same. A real zero is shown as zero. A missing reading
+on an existing entity shows as unknown. Optional entities appear when the first
+reading arrives, including after setup.
+
+New entries poll heat pumps every 60 seconds by default. Existing intervals are
+preserved. The portal caches readings for 30 seconds, synchronizes zones every
+15 minutes and refreshes the module inventory every three hours. A temporary
+outage can leave the last good reading visible for up to 30 minutes. Use care
+when automating equipment from cloud data. A successful empty zone list makes
+the missing zones unavailable immediately.
+
+On a rate limit the integration pauses requests. A temporary installation
+failure with a retry delay pauses the affected resource. If the portal rejects
+an installation, check **Settings > Repairs**, contact Eplucon and reload after
+access is restored. A rejected API token prompts you to replace it on the
+existing entry.
+
+### Optional data sources
+
+Enable these in setup or **Configure**. They are off by default. Enter
+comma-separated device IDs to limit requests, or leave them blank for all
+supported devices. IDs belong to each API inventory separately.
+
+- **Connect** supports thermostats, heat pumps and their source controllers,
+  E-net controllers, energy meters, inverters, chargers, ventilation and fancoils.
+  Dealer accounts must specify a single customer ID. Connect temperatures and
+  modes are read-only.
+- **Solax** exposes the last reading time, documented charger states and
+  tomorrow's solar forecast where available. A zero forecast can mean that
+  weather data is missing.
+- **Weather** shows the hourly temperature for your portal town. If the portal
+  has no default, enter a town exactly as the portal spells it.
+- **Monthly energy** adds last month's electricity use, heat and cooling in kWh
+  on heat pump devices. Enable the individual entities in Home Assistant.
+  Check the period attribute before using them. These monthly figures do not
+  provide cumulative Energy dashboard counters.
+
+Connect and Solax inventories refresh at most every five minutes. Current
+measurements need a timestamp within 30 minutes. This conservative freshness
+limit may hide readings on slow-reporting devices. Weather and solar forecasts
+refresh every four hours. Larger integration polling intervals also slow these
+updates. Avoid counting the same physical meter through multiple sources.
+
+### Request history from an automation
+
+Use **Eplucon > Get report** and capture the response in a variable. Look up
+the resource ID in the portal's API inventory. This example returns a list in
+`energy.rows`. Replace the config entry ID and module ID with your own.
+
+```yaml
+action: eplucon.get_report
+data:
+  config_entry_id: your_config_entry_id
+  report: monthly_energy
+  resource_id: 1234
+  year: 2026
+response_variable: energy
+```
+
+| Report | Inputs |
+|---|---|
+| `monthly_energy` | Module ID, year and optional month |
+| `module_history` | Module ID, period (day, month or year), optionally both month and year |
+| `connect_summary`, `connect_detail` | Selected Connect ID and device type, optionally both start and end dates |
+| `solax_history` | Selected Solax ID, optionally month and year together for a calendar month |
+| `battery_report` | Selected Solax ID and start date |
+| `weather` | Start and end dates |
+
+Use YYYY-MM-DD dates up to 31 days apart. Reports contain portal rows, including
+the original units and controller labels. Connect thermostat temperatures and
+humidity in reports are in tenths. Reports are not imported into Recorder.
+Portal units remain unspecified for several TH-Touch power and energy fields
+and Solax readings. Those fields are excluded from new energy sensors.
+
 ## Available Sensors
 
-This integration provides all available sensors that can be retrieved from the [Eplucon API](https://portaal.eplucon.nl/docs/api#/) and adds them to your Home Assistant. Some of the available sensors include:
+Examples depend on your installation.
 
 - **Indoor Temperature** (°C)
 - **Vent RPM** (RPM)
-- **Brine Circulation Pump** (RPM)
+- **Brine Circulation Pump** (%)
 - **Outdoor Temperature** (°C) - if available
 - **Heating Status** - if applicable
 
@@ -77,6 +157,7 @@ regulation zone / room is added as its own device with read-only entities:
 - **Humidity** (%)
 - **Battery** (%) and **Signal Strength** (%) — diagnostic
 - **Mode** and **Regulation** (heating/cooling) — diagnostic
+- **Zone state** and **Zone problem** for communication and sensor faults
 - **Call for Heat** — binary sensor (the zone relay state)
 
 Entities are named after their zone, so a zone called *Woonkamer* yields

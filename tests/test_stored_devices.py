@@ -89,7 +89,6 @@ async def test_setup_drops_the_stored_snapshot_from_the_entry(hass):
 
 
 async def test_a_stored_snapshot_is_never_shown_as_current(hass, fixture_dir):
-    """With no valid refresh yet, the values are unknown, not days old."""
     (fixture_dir / "get_realtime_info.json").write_text(
         json.dumps(
             realtime_snapshot(
@@ -101,7 +100,7 @@ async def test_a_stored_snapshot_is_never_shown_as_current(hass, fixture_dir):
 
     _, coordinator = await set_up(hass, [{**HEAT_PUMP, "realtime_info": snapshot}])
 
-    assert heat_pump(coordinator).realtime_info is None
+    assert heat_pump(coordinator).realtime_info.common.indoor_temperature == 0
 
 
 async def test_refreshes_after_saving_the_options_stay_out_of_the_entry(hass):

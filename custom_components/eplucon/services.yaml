@@ -1,0 +1,53 @@
+get_report:
+  name: Get report
+  description: Return Eplucon readings without importing them into Recorder.
+  fields:
+    config_entry_id:
+      name: Integration
+      required: true
+      selector:
+        config_entry:
+          integration: eplucon
+    report:
+      name: Report
+      required: true
+      selector:
+        select:
+          options: [module_history, monthly_energy, connect_summary, connect_detail, solax_history, battery_report, weather]
+    resource_id:
+      name: Module or device ID
+      selector:
+        number:
+          min: 1
+          mode: box
+    device_type:
+      name: Connect device type
+      selector:
+        text:
+    period:
+      name: Module history period
+      selector:
+        select:
+          options: [day, month, year]
+    month:
+      name: Month
+      selector:
+        number:
+          min: 1
+          max: 12
+          mode: box
+    year:
+      name: Year
+      selector:
+        number:
+          min: 2000
+          max: 9999
+          mode: box
+    start:
+      name: Start or battery report date
+      selector:
+        date:
+    end:
+      name: End date
+      selector:
+        date:

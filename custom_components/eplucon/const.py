@@ -26,6 +26,7 @@ from homeassistant.const import (
 )
 
 from typing import Any
+from .eplucon_api.readings import number, boolean, DEMAND, PROGRAM_FLAGS
 
 
 DOMAIN = "eplucon"
@@ -59,7 +60,7 @@ WEB_CONTROL_SCAN_INTERVAL = 300
 
 # Seconds between refreshes. Every refresh costs two portal requests per heat
 # pump and one per zone controller, so the floor stops it hammering the portal.
-DEFAULT_SCAN_INTERVAL = 30
+DEFAULT_SCAN_INTERVAL = 60
 MIN_SCAN_INTERVAL = 30
 MAX_SCAN_INTERVAL = 3600
 
@@ -74,11 +75,13 @@ SUPPORTED_TYPES = HEAT_PUMP_TYPES + ZONE_CONTROLLER_TYPES
 # Helper functions
 # -------------------------
 
-def get_friendly_operation_mode_text(device) -> str:
+def get_friendly_operation_mode_text(device) -> str | None:
     try:
         operation_mode = int(device.realtime_info.common.operation_mode)
+        if device.realtime_info.flat:
+            return {0: "Verwarming", 1: "Koeling", 2: "Auto", 3: "Verwarming en koeling", 4: "Auto th-TOUCH", 5: "Haard"}.get(operation_mode)
     except (TypeError, ValueError):
-        return "Unavailable"
+        return None
 
     return {
         1: "Koeling",
@@ -88,11 +91,11 @@ def get_friendly_operation_mode_text(device) -> str:
         5: "Haard",
     }.get(operation_mode, "Unknown operation mode")
 
-def get_friendly_heating_mode_text(device) -> str:
+def get_friendly_heating_mode_text(device) -> str | None:
     try:
         heating_mode = int(device.realtime_info.common.heating_mode)
     except (TypeError, ValueError):
-        return "Unavailable"
+        return None
 
     return {
         0: "Off",
@@ -101,27 +104,6 @@ def get_friendly_heating_mode_text(device) -> str:
         3: "APX",
     }.get(heating_mode, "Unknown operation mode")
 
-def normalize_on_off(value):
-    """Normalize values to 'ON' or 'OFF'."""
-    if str(value).upper() in ["1", "ON", "TRUE"]:
-        return "ON"
-    return "OFF"
-
-def normalize_bool(value) -> bool:
-    return str(value).upper() in ["1", "ON", "TRUE"]
-
-def normalize_number(value):
-    """Normalize numeric values safely."""
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0
-
-
-
-
-# ------------------------------------------------------------------------------------
-# Sensor definitions
 # ------------------------------------------------------------------------------------
 
 @dataclass(kw_only=True)
@@ -136,7 +118,7 @@ class EpluconSensorEntityDescription(SensorEntityDescription):
 class EpluconBinarySensorEntityDescription(BinarySensorEntityDescription):
     key: str
     name: str
-    value_fn: Callable[[Any], bool] | None = None
+    value_fn: Callable[[Any], bool | None] | None = None
     exists_fn: Callable[[Any], bool] = lambda _: True
 
 
@@ -172,7 +154,7 @@ RAW_SENSOR_DEFS = [
     {"key": "import_energy", "name": "Import Energy", "attr": "import_energy", "unit": UnitOfEnergy.KILO_WATT_HOUR, "state_class": SensorStateClass.TOTAL_INCREASING, "device_class": SensorDeviceClass.ENERGY},
     {"key": "export_energy", "name": "Export Energy", "attr": "export_energy", "unit": UnitOfEnergy.KILO_WATT_HOUR, "state_class": SensorStateClass.TOTAL_INCREASING, "device_class": SensorDeviceClass.ENERGY},
     {"key": "spf", "name": "Seasonal Performance Factor (SPF)", "attr": "spf", "state_class": SensorStateClass.MEASUREMENT},
-    {"key": "overheating", "name": "Overheating", "attr": "overheating", "unit": UnitOfTemperature.CELSIUS, "state_class": SensorStateClass.MEASUREMENT, "device_class": SensorDeviceClass.TEMPERATURE},
+    {"key": "overheating", "name": "Overheating", "attr": "overheating", "unit": UnitOfTemperature.CELSIUS, "state_class": SensorStateClass.MEASUREMENT, "device_class": SensorDeviceClass.TEMPERATURE_DELTA},
     {"key": "position_expansion_ventil", "name": "Position Expansion Ventil", "attr": "position_expansion_ventil", "unit": PERCENTAGE, "state_class": SensorStateClass.MEASUREMENT},
     {"key": "number_of_starts", "name": "Number of Starts", "attr": "number_of_starts", "state_class": SensorStateClass.TOTAL_INCREASING},
     {"key": "operating_hours", "name": "Operating Hours", "attr": "operating_hours", "unit": UnitOfTime.HOURS, "state_class": SensorStateClass.MEASUREMENT, "device_class": SensorDeviceClass.DURATION},
@@ -221,7 +203,7 @@ for s in RAW_SENSOR_DEFS:
             device_class=s.get("device_class"),
             native_unit_of_measurement=s.get("unit"),
             state_class=s.get("state_class"),
-            value_fn=lambda device, attr=attr: normalize_number(
+            value_fn=lambda device, attr=attr: number(
                 getattr(getattr(device.realtime_info, "common", {}), attr, None)
             ),
             exists_fn=lambda device, attr=attr: getattr(getattr(device.realtime_info, "common", {}), attr, None) is not None,
@@ -236,8 +218,8 @@ for s in ONOFF_SENSOR_DEFS:
             key=s["key"],
             name=s["name"],
             device_class=s.get("device_class"),
-            value_fn=lambda device, attr=attr: normalize_bool(
-                getattr(getattr(device.realtime_info, "common", {}), attr, "OFF")
+            value_fn=lambda device, attr=attr: boolean(
+                getattr(getattr(device.realtime_info, "common", {}), attr, None)
             ),
             exists_fn=lambda device, attr=attr: getattr(getattr(device.realtime_info, "common", {}), attr, None) is not None,
         )
@@ -263,11 +245,44 @@ for s in FRIENDLY_TEXT_SENSOR_DEFS:
         EpluconSensorEntityDescription(
             key=s["key"],
             name=s["name"],
-            device_class=SensorDeviceClass.ENUM,
             value_fn=value_fn,
             exists_fn=lambda device: getattr(device.realtime_info, "common", None) is not None,
         )
     )
+
+for key, label, unit, device_class in (
+    ("heat_buffer_tank_temp", "Heating buffer temperature", UnitOfTemperature.CELSIUS, SensorDeviceClass.TEMPERATURE),
+    ("cool_buffer_tank_temp", "Cooling buffer temperature", UnitOfTemperature.CELSIUS, SensorDeviceClass.TEMPERATURE),
+    ("source_deltaT", "Source temperature difference", UnitOfTemperature.KELVIN, SensorDeviceClass.TEMPERATURE_DELTA),
+    ("production_deltaT", "Production temperature difference", UnitOfTemperature.KELVIN, SensorDeviceClass.TEMPERATURE_DELTA),
+    ("annual_total_spf", "Annual SPF", None, None),
+    ("compressor_runtime", "Compressor runtime", UnitOfTime.HOURS, SensorDeviceClass.DURATION),
+    ("active_program", "Active program", None, None),
+    ("active_requests_ww", "Hot water request text", None, None),
+    ("platform", "Controller platform", None, None),
+):
+    sensor_list.append(EpluconSensorEntityDescription(
+        key=key, name=label, native_unit_of_measurement=unit, device_class=device_class,
+        state_class=SensorStateClass.MEASUREMENT if unit or key == "annual_total_spf" else None,
+        entity_registry_enabled_default=key not in ("platform", "active_requests_ww"),
+        value_fn=lambda d, k=key: getattr(d.realtime_info.common, k),
+        exists_fn=lambda d, k=key: d.realtime_info is not None and getattr(d.realtime_info.common, k) is not None,
+    ))
+
+sensor_list.append(EpluconSensorEntityDescription(
+    key="heating_status", name="Heating status", device_class=SensorDeviceClass.ENUM,
+    options=["off", "on", "emergency", "epex"],
+    value_fn=lambda d: {0:"off", 1:"on", 2:"emergency", 3:"epex"}.get(d.realtime_info.common.heating_mode),
+    exists_fn=lambda d: d.realtime_info is not None and d.realtime_info.common.heating_mode is not None,
+))
+
+for key in (*DEMAND, *PROGRAM_FLAGS):
+    binary_sensor_list.append(EpluconBinarySensorEntityDescription(
+        key=key, name=key.replace("_", " ").capitalize(),
+        entity_registry_enabled_default=key not in DEMAND,
+        value_fn=lambda d, k=key: getattr(d.realtime_info.common, k),
+        exists_fn=lambda d, k=key: d.realtime_info is not None and getattr(d.realtime_info.common, k) is not None,
+    ))
 
 SENSORS = tuple(sensor_list)
 BINARY_SENSORS = tuple(binary_sensor_list)
@@ -280,24 +295,18 @@ BINARY_SENSORS = tuple(binary_sensor_list)
 # battery and signal are pulled from the zones API. See docs/zones-api.md.
 # ------------------------------------------------------------------------------------
 
-def _zone_number(value):
-    """Coerce a zone value to float, or None when missing."""
-    if value is None:
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 ZONE_SENSORS = (
+    EpluconSensorEntityDescription(
+        key="zone_state", name="Zone state", entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda z: z.zone_state, exists_fn=lambda z: z.zone_state is not None,
+    ),
     EpluconSensorEntityDescription(
         key="zone_temperature",
         name="Temperature",
         device_class=SensorDeviceClass.TEMPERATURE,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda zone: _zone_number(zone.current_temperature),
+        value_fn=lambda zone: number(zone.current_temperature),
         exists_fn=lambda zone: zone.current_temperature is not None,
     ),
     EpluconSensorEntityDescription(
@@ -306,7 +315,7 @@ ZONE_SENSORS = (
         device_class=SensorDeviceClass.TEMPERATURE,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda zone: _zone_number(zone.set_temperature),
+        value_fn=lambda zone: number(zone.set_temperature),
         exists_fn=lambda zone: zone.set_temperature is not None,
     ),
     EpluconSensorEntityDescription(
@@ -315,7 +324,7 @@ ZONE_SENSORS = (
         device_class=SensorDeviceClass.HUMIDITY,
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda zone: _zone_number(zone.humidity),
+        value_fn=lambda zone: number(zone.humidity),
         exists_fn=lambda zone: zone.humidity is not None,
     ),
     EpluconSensorEntityDescription(
@@ -325,7 +334,7 @@ ZONE_SENSORS = (
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda zone: _zone_number(zone.battery_level),
+        value_fn=lambda zone: number(zone.battery_level),
         exists_fn=lambda zone: zone.battery_level is not None,
     ),
     # Signal strength here is a 0-100 scale, not dBm, so no SIGNAL_STRENGTH
@@ -336,7 +345,7 @@ ZONE_SENSORS = (
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda zone: _zone_number(zone.signal_strength),
+        value_fn=lambda zone: number(zone.signal_strength),
         exists_fn=lambda zone: zone.signal_strength is not None,
     ),
     # Plain text (no ENUM device class): the value sets are open/undocumented,
@@ -359,10 +368,15 @@ ZONE_SENSORS = (
 
 ZONE_BINARY_SENSORS = (
     EpluconBinarySensorEntityDescription(
+        key="zone_problem", name="Zone problem", device_class=BinarySensorDeviceClass.PROBLEM,
+        value_fn=lambda z: {"noAlarm":False, "noCommunication":True, "sensorDamaged":True}.get(z.zone_state),
+        exists_fn=lambda z: z.zone_state is not None,
+    ),
+    EpluconBinarySensorEntityDescription(
         key="zone_relay",
         name="Call for Heat",
         device_class=BinarySensorDeviceClass.RUNNING,
-        value_fn=lambda zone: str(zone.relay_state).lower() == "on",
+        value_fn=lambda zone: boolean(zone.relay_state),
         exists_fn=lambda zone: zone.relay_state is not None,
     ),
 )

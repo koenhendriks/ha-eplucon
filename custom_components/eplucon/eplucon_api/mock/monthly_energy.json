@@ -1,0 +1,11 @@
+{
+  "auth": true,
+  "data": [
+    {
+      "datefield": "2026-11-01",
+      "consumed_energy": 100,
+      "delivered_heat": 415,
+      "delivered_cooling": 0
+    }
+  ]
+}

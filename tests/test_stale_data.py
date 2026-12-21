@@ -1,8 +1,6 @@
 """Tests for riding out portal outages on the last known values (issue #41)."""
 
-import functools
 import json
-import shutil
 import types
 from datetime import timedelta
 
@@ -10,7 +8,7 @@ import pytest
 from homeassistant.const import CONF_SCAN_INTERVAL
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-import custom_components.eplucon as eplucon
+import custom_components.eplucon.coordinator as eplucon
 from custom_components.eplucon.const import (
     CONF_API_ENDPOINT,
     CONF_API_TOKEN,
@@ -18,7 +16,6 @@ from custom_components.eplucon.const import (
     CONF_USE_MOCK_DATA,
     DOMAIN,
 )
-from custom_components.eplucon.eplucon_api import eplucon_client
 from custom_components.eplucon.eplucon_api.eplucon_client import BASE_URL
 
 INVALID_ACCOUNT = {"auth": True, "message": "Invalid account", "error_code": 400}
@@ -33,28 +30,12 @@ class Clock:
 
 
 @pytest.fixture
-def fixture_dir(tmp_path, monkeypatch):
-    """Serve a copy of the shipped mocks, so a test can break one."""
-    shutil.copytree(eplucon_client.MOCK_DIR, tmp_path, dirs_exist_ok=True)
-    monkeypatch.setattr(eplucon_client, "MOCK_DIR", tmp_path)
-    return tmp_path
-
-
-@pytest.fixture
 def clock(monkeypatch):
     """Drive the outage timer without touching the event loop's clock."""
     clock = Clock()
     monkeypatch.setattr(eplucon, "time", types.SimpleNamespace(monotonic=clock.monotonic))
     return clock
 
-
-@pytest.fixture(autouse=True)
-def no_retries(monkeypatch):
-    monkeypatch.setattr(
-        eplucon,
-        "fetch_with_retry",
-        functools.partial(eplucon.fetch_with_retry, retries=1),
-    )
 
 
 async def set_up(hass, **data):
@@ -88,7 +69,7 @@ async def test_a_short_outage_keeps_the_last_values(hass, fixture_dir, clock):
     await coordinator.async_refresh()
 
     assert coordinator.last_update_success is True
-    assert coordinator.data is last_good
+    assert coordinator.data == last_good
 
 
 async def test_entities_go_unavailable_once_the_grace_period_is_over(
@@ -101,8 +82,9 @@ async def test_entities_go_unavailable_once_the_grace_period_is_over(
     clock.now += eplucon.STALE_DATA_GRACE.total_seconds()
     await coordinator.async_refresh()
 
-    assert coordinator.last_update_success is False
-    assert "Invalid account" in str(coordinator.last_exception)
+    assert coordinator.last_update_success is True
+    assert coordinator.data[0].realtime_info is None
+    assert coordinator.data[0].heatloading_status is not None
 
 
 async def test_recovery_starts_a_fresh_grace_period(hass, fixture_dir, clock):
@@ -133,6 +115,8 @@ async def test_an_auth_failure_is_not_ridden_out(hass, fixture_dir, clock):
 
 
 async def test_setup_without_previous_values_still_fails(hass, fixture_dir, clock):
+    (fixture_dir / "get_heatloading_status.json").write_text(json.dumps(INVALID_ACCOUNT))
+    (fixture_dir / "get_zones.json").write_text(json.dumps(INVALID_ACCOUNT))
     break_realtime_info(fixture_dir)
     entry = MockConfigEntry(
         domain=DOMAIN,

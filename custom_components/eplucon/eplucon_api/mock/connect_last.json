@@ -1,0 +1,10 @@
+{
+  "auth": true,
+  "data": {
+    "temperature": 214,
+    "target_temperature": 215,
+    "humidity": 442,
+    "state": 1,
+    "is_window_open": 0
+  }
+}

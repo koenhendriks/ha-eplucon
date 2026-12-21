@@ -62,17 +62,25 @@ async def async_setup_entry(
         return
     api_coordinator = hass.data[DOMAIN][entry.entry_id]
     entities: list[ClimateEntity] = [
-        EpluconClimate(coordinator, api_coordinator, device)
-        for device in coordinator.heat_pumps
+        EpluconClimate(coordinator, api_coordinator, device) for device in coordinator.heat_pumps
     ]
 
-    # The zones come from the API, like the zone sensors: a zone the API
-    # didn't report at setup gets its thermostat after a reload.
-    entities.extend(
-        EpluconZoneClimate(api_coordinator, coordinator, device, zone)
-        for device, zone in zones_of(api_coordinator.data)
-    )
     async_add_entities(entities)
+    known = set()
+
+    @callback
+    def add_zones():
+        new = []
+        for device, zone in zones_of(api_coordinator.data):
+            key = (device.id, zone.id)
+            if key not in known:
+                known.add(key)
+                new.append(EpluconZoneClimate(api_coordinator, coordinator, device, zone))
+        if new:
+            async_add_entities(new)
+
+    add_zones()
+    entry.async_on_unload(api_coordinator.async_add_listener(add_zones))
 
 
 class EpluconClimate(CoordinatorEntity[EpluconWebCoordinator], ClimateEntity):
@@ -89,7 +97,9 @@ class EpluconClimate(CoordinatorEntity[EpluconWebCoordinator], ClimateEntity):
     _attr_min_temp = 10
     _attr_max_temp = 30
 
-    def __init__(self, coordinator: EpluconWebCoordinator, api_coordinator, device: DeviceDTO) -> None:
+    def __init__(
+        self, coordinator: EpluconWebCoordinator, api_coordinator, device: DeviceDTO
+    ) -> None:
         super().__init__(coordinator)
         self._api_coordinator = api_coordinator
         self._device = device
@@ -105,15 +115,15 @@ class EpluconClimate(CoordinatorEntity[EpluconWebCoordinator], ClimateEntity):
             self._api_coordinator.async_add_listener(self._handle_coordinator_update)
         )
 
-    def _common(self):
+    def _realtime(self):
         for device in self._api_coordinator.data or []:
             if device.id == self._device.id:
-                realtime = device.realtime_info
-                return realtime.common if realtime is not None else None
+                return device.realtime_info
         return None
 
     def _api_number(self, attr: str) -> float | None:
-        common = self._common()
+        info = self._realtime()
+        common = info.common if info else None
         try:
             return float(getattr(common, attr))
         except (AttributeError, TypeError, ValueError):
@@ -150,8 +160,25 @@ class EpluconClimate(CoordinatorEntity[EpluconWebCoordinator], ClimateEntity):
             return None
         if active == ACTIVE_OFF:
             return HVACMode.OFF
-        operation = self._setting("heatpump_operation_mode", "operation_mode")
-        return OPERATION_TO_HVAC.get(operation)
+        return self._operation_mode()
+
+    def _operation_mode(self):
+        web = self._web("heatpump_operation_mode")
+        if web is not None:
+            return OPERATION_TO_HVAC.get(web)
+        info = self._realtime()
+        if info is None:
+            return None
+        if info.flat:
+            return {
+                0: HVACMode.HEAT,
+                1: HVACMode.COOL,
+                2: HVACMode.HEAT_COOL,
+                3: HVACMode.HEAT_COOL,
+                4: HVACMode.HEAT_COOL,
+                5: HVACMode.HEAT,
+            }.get(info.common.operation_mode)
+        return OPERATION_TO_HVAC.get(info.common.operation_mode)
 
     @property
     def hvac_action(self) -> HVACAction | None:
@@ -160,6 +187,22 @@ class EpluconClimate(CoordinatorEntity[EpluconWebCoordinator], ClimateEntity):
             return None
         if mode == HVACMode.OFF:
             return HVACAction.OFF
+        info = self._realtime()
+        if info and info.flat:
+            data = info.common
+            heat = data.current_heating_state or data.active_program == "heating"
+            cool = (
+                data.active_cooling_program_active
+                or data.passive_cooling_program_active
+                or data.active_program in ("active_cooling", "passive_cooling")
+            )
+            if heat and cool:
+                return None
+            if heat:
+                return HVACAction.HEATING
+            if cool:
+                return HVACAction.COOLING
+            return HVACAction.IDLE if data.active_program == "standby" else None
         heating = self._api_number("current_heating_state")
         if heating is None:
             return None
@@ -181,13 +224,10 @@ class EpluconClimate(CoordinatorEntity[EpluconWebCoordinator], ClimateEntity):
             return
 
         if self._setting("heatpump_active", "heating_mode") == ACTIVE_OFF:
-            await self.coordinator.async_set_value(
-                self._module_index, "heatpump_active", ACTIVE_ON
-            )
+            await self.coordinator.async_set_value(self._module_index, "heatpump_active", ACTIVE_ON)
         # Fireplace already counts as heating and Auto Wp as automatic: leave
         # an operation mode alone when it already gives the requested mode.
-        current = self._setting("heatpump_operation_mode", "operation_mode")
-        if OPERATION_TO_HVAC.get(current) != hvac_mode:
+        if self._operation_mode() != hvac_mode:
             await self.coordinator.async_set_value(
                 self._module_index, "heatpump_operation_mode", HVAC_TO_OPERATION[hvac_mode]
             )

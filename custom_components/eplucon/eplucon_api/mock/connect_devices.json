@@ -1,0 +1,11 @@
+{
+  "auth": true,
+  "data": [
+    {
+      "id": 13,
+      "type": "thermostat",
+      "name": "Test thermostat",
+      "statistics_updated_at": "2026-12-01T10:00:00+01:00"
+    }
+  ]
+}

@@ -1,50 +1,73 @@
 from dataclasses import dataclass
-from typing import Optional, Union
 
 
 @dataclass
 class CommonInfoDTO:
-    spf: Union[float, str]
-    indoor_temperature: Union[float, str]
-    outdoor_temperature: Union[float, str]
-    brine_in_temperature: Union[float, str]
-    brine_out_temperature: Union[float, str]
-    configured_indoor_temperature: Union[float, str]
-    heating_in_temperature: Union[float, str]
-    heating_out_temperature: Union[float, str]
-    energy_usage: int
-    energy_delivered: int
-    import_energy: Union[float, str]
-    export_energy: Union[float, str]
-    ww_temperature: Union[float, str]
-    ww_temperature_configured: float
-    brine_pressure: Union[float, str]
-    cv_pressure: Union[float, str]
-    evaporation_temperature: Union[float, str]
-    condensation_temperature: Union[float, str]
-    inverter_temperature: Union[float, str]
-    compressor_speed: int
-    suction_gas_temperature: Union[float, str]
-    suction_gas_pressure: Union[float, str]
-    press_gas_temperature: Union[float, str]
-    press_gas_pressure: Union[float, str]
-    overheating: Union[float, str]
-    position_expansion_ventil: int
-    total_active_power: Union[float, str]
-    number_of_starts: int
-    operating_hours: int
-    operation_mode: int
-    heating_mode: int
-    dg1: str
-    sg2: Optional[str]
-    sg3: str
-    sg4: Optional[str]
-    warmwater: int
-    brine_circulation_pump: Union[float, str]
-    production_circulation_pump: Union[float, str]
-    act_vent_rpm: Union[float, str]
-    alarm_active: bool
-    alarm_time: Optional[str]
-    active_requests_ww: str
-    current_heating_pump_state: int
-    current_heating_state: int
+    spf: float | None = None
+    indoor_temperature: float | None = None
+    outdoor_temperature: float | None = None
+    brine_in_temperature: float | None = None
+    brine_out_temperature: float | None = None
+    configured_indoor_temperature: float | None = None
+    heating_in_temperature: float | None = None
+    heating_out_temperature: float | None = None
+    energy_usage: float | None = None
+    energy_delivered: float | None = None
+    import_energy: float | None = None
+    export_energy: float | None = None
+    ww_temperature: float | None = None
+    ww_temperature_configured: float | None = None
+    brine_pressure: float | None = None
+    cv_pressure: float | None = None
+    evaporation_temperature: float | None = None
+    condensation_temperature: float | None = None
+    inverter_temperature: float | None = None
+    compressor_speed: float | None = None
+    suction_gas_temperature: float | None = None
+    suction_gas_pressure: float | None = None
+    press_gas_temperature: float | None = None
+    press_gas_pressure: float | None = None
+    overheating: float | None = None
+    position_expansion_ventil: float | None = None
+    total_active_power: float | None = None
+    number_of_starts: float | None = None
+    operating_hours: float | None = None
+    operation_mode: float | None = None
+    heating_mode: float | None = None
+    dg1: bool | None = None
+    sg2: bool | None = None
+    sg3: bool | None = None
+    sg4: bool | None = None
+    warmwater: bool | None = None
+    brine_circulation_pump: float | None = None
+    production_circulation_pump: float | None = None
+    act_vent_rpm: float | None = None
+    alarm_active: bool | None = None
+    alarm_time: str | None = None
+    active_requests_ww: str | None = None
+    current_heating_pump_state: float | None = None
+    current_heating_state: bool | None = None
+    heat_buffer_tank_temp: float | None = None
+    cool_buffer_tank_temp: float | None = None
+    source_deltaT: float | None = None
+    production_deltaT: float | None = None
+    annual_total_spf: float | None = None
+    compressor_runtime: float | None = None
+    platform: str | None = None
+    active_program: str | None = None
+    dg1_status: bool | None = None
+    dg1_heat_demand: bool | None = None
+    dg1_cool_demand: bool | None = None
+    sg2_status: bool | None = None
+    sg2_heat_demand: bool | None = None
+    sg2_cool_demand: bool | None = None
+    sg3_status: bool | None = None
+    sg3_heat_demand: bool | None = None
+    sg3_cool_demand: bool | None = None
+    sg4_status: bool | None = None
+    sg4_heat_demand: bool | None = None
+    sg4_cool_demand: bool | None = None
+    active_cooling_program_active: bool | None = None
+    passive_cooling_program_active: bool | None = None
+    pool_program_active: bool | None = None
+    defrost_program_active: bool | None = None

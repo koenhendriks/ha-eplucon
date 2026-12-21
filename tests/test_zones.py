@@ -134,7 +134,8 @@ def test_parse_zone_accepts_string_id():
 class FakeResponse:
     """Minimal stand-in for an aiohttp response used as an async context manager."""
 
-    def __init__(self, status=200, payload=None, json_error=None):
+    def __init__(self, status=200, payload=None, json_error=None, headers=None):
+        self.headers = headers or {}
         self.status = status
         self._payload = payload
         self._json_error = json_error
@@ -156,7 +157,7 @@ class FakeSession:
         self._responses = list(responses)
         self.calls = 0
 
-    def get(self, url, headers=None):
+    def get(self, url, headers=None, **kwargs):
         self.calls += 1
         # Repeat the last response once the scripted ones run out.
         index = min(self.calls - 1, len(self._responses) - 1)
@@ -218,13 +219,13 @@ async def test_get_zones_warns_once_per_module():
     assert api._not_a_zone_controller == {1, 2}
 
 
-@pytest.mark.parametrize("status", [500, 502, 404])
+@pytest.mark.parametrize("status", [500, 502, 404, 403])
 async def test_get_zones_raises_on_server_error(status):
     with pytest.raises(ApiError):
         await client(FakeResponse(status=status, payload={"message": "boom"})).get_zones(1)
 
 
-@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("status", [401])
 async def test_get_zones_raises_auth_error_on_unauthorized(status):
     with pytest.raises(ApiAuthError):
         await client(FakeResponse(status=status, payload=None)).get_zones(1)
