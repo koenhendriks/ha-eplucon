@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+* TH-Touch 2.0 heat pump readings, program indicators and group demand sensors.
+* Optional Connect, Solax, hourly weather and monthly heat pump energy readings, plus a read-only report action.
+* API token exchange at setup, token replacement, zone fault diagnostics and automatic discovery of late readings.
+
+### Fixed
+* Preserve zero readings and report missing values as unknown. Keep healthy modules updating during individual outages.
+* Respect portal retry delays and distinguish temporary failures, installation access problems and invalid API tokens.
+
 ## [2.1.3](https://github.com/koenhendriks/ha-eplucon/releases/2.1.3) - 2026-12-17
 
 ### Fixed

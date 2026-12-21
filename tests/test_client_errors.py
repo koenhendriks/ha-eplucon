@@ -122,13 +122,13 @@ async def test_devices_without_a_list_is_an_api_error(payload):
         await client(FakeResponse(payload=payload)).get_devices()
 
 
-@pytest.mark.parametrize("status", [500, 502, 404])
+@pytest.mark.parametrize("status", [500, 502, 404, 403])
 async def test_realtime_info_raises_on_server_error(status):
     with pytest.raises(ApiError):
         await client(FakeResponse(status=status, payload={"message": "boom"})).get_realtime_info(MODULE_ID)
 
 
-@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("status", [401])
 async def test_realtime_info_raises_auth_error_on_unauthorized(status):
     with pytest.raises(ApiAuthError):
         await client(FakeResponse(status=status, payload=None)).get_realtime_info(MODULE_ID)
@@ -151,7 +151,7 @@ async def test_realtime_info_raises_on_non_json_body():
 async def test_realtime_info_parses_a_good_response():
     info = await client(FakeResponse(payload=REALTIME_OK)).get_realtime_info(MODULE_ID)
 
-    assert info.common.indoor_temperature == REALTIME_OK["data"]["common"]["indoor_temperature"]
+    assert info.common.indoor_temperature == float(REALTIME_OK["data"]["common"]["indoor_temperature"])
     assert info.heatpump == REALTIME_OK["data"]["heatpump"]
 
 
@@ -160,7 +160,7 @@ async def test_realtime_info_tolerates_a_missing_error_code():
 
     info = await client(FakeResponse(payload=payload)).get_realtime_info(MODULE_ID)
 
-    assert info.common.indoor_temperature == REALTIME_OK["data"]["common"]["indoor_temperature"]
+    assert info.common.indoor_temperature == float(REALTIME_OK["data"]["common"]["indoor_temperature"])
 
 
 async def test_heatloading_status_parses_a_good_response():

@@ -1,17 +1,27 @@
 from __future__ import annotations
 
-import aiohttp
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
-from .DTO.CommonInfoDTO import CommonInfoDTO
+import aiohttp
+
 from .DTO.DeviceDTO import DeviceDTO
-from .DTO.RealtimeInfoDTO import RealtimeInfoDTO
 from .DTO.HeatLoadingDTO import HeatLoadingDTO
+from .DTO.RealtimeInfoDTO import RealtimeInfoDTO
 from .DTO.ZoneDTO import ZoneDTO
+from .limits import (
+    ApiAuthError,
+    ApiError,
+    InstallationRejected,
+    RequestBudget,
+    retry_seconds,
+)
+from .readings import boolean, number, realtime
 
 BASE_URL = "https://portaal.eplucon.nl/api/v2"
 
@@ -27,14 +37,6 @@ HTTP_NOT_ACCEPTABLE = 406
 _LOGGER = logging.getLogger(__package__)
 
 
-class ApiAuthError(Exception):
-    """Authentication failed"""
-
-
-class ApiError(Exception):
-    """Generic API error"""
-
-
 class EpluconApi:
     """Client to talk to the Eplucon API."""
 
@@ -44,9 +46,11 @@ class EpluconApi:
         api_endpoint: str | None = None,
         session: aiohttp.ClientSession | None = None,
         use_mock_data: bool = False,
+        budget: RequestBudget | None = None,
     ) -> None:
         self._base = (api_endpoint or BASE_URL).rstrip("/")
         self._mock = use_mock_data
+        self.budget = budget or RequestBudget()
 
         if session is None and not self._mock:
             raise RuntimeError("aiohttp ClientSession is required")
@@ -75,33 +79,91 @@ class EpluconApi:
             self._mock,
         )
 
+    async def exchange_token(self, username: str, password: str) -> str:
+        # Never pass portal passwords to a custom API endpoint or redirect.
+        if self._base != BASE_URL:
+            raise ApiError("Login requires the official portal", 422)
+        url = f"{BASE_URL}/auth/login"
+        self.budget.reserve(url)
+        if self._mock:
+            return "mock-api-token"
+        async with asyncio.timeout(15):
+            async with self._session.post(
+                url,
+                json={"username": username, "password": password},
+                headers={"Accept": "application/json"},
+                allow_redirects=False,
+            ) as response:
+                if response.status == 401:
+                    raise ApiAuthError("Login failed")
+                if response.status == 429:
+                    delay = retry_seconds(response.headers.get("Retry-After")) or 60
+                    self.budget.defer(url, 429, delay)
+                    raise ApiError("Login rate limited", 429, delay)
+                if response.status != 200:
+                    raise ApiError("Login unavailable", response.status)
+                try:
+                    data = await response.json(content_type=None)
+                except ValueError:
+                    raise ApiError("Invalid login response") from None
+        if not isinstance(data, dict) or data.get("login") is not True:
+            raise ApiAuthError("Login failed")
+        token = data.get("access_token")
+        if not isinstance(token, str) or not token.strip():
+            raise ApiError("Missing access token")
+        self._headers["Authorization"] = f"Bearer {token}"
+        return token
+
     async def _request(
         self, url: str, fixture: str, module_id: int | None = None
     ) -> tuple[int, Any]:
-        """GET `url`, or read `fixture` from ./mock when the endpoint is mocked.
-
-        Returns the HTTP status and the decoded body. A body that isn't JSON
-        comes back as None instead of raising, so callers can report the
-        status and message themselves.
-        """
+        path = url.partition("?")[0]
+        self.budget.reserve(path)
         if self._mock:
-            return await self._read_fixture(fixture, module_id)
+            status, data = await self._read_fixture(fixture, module_id)
+            headers = data.pop("http_headers", {}) if isinstance(data, dict) else {}
+            if isinstance(data, dict) and "http_body" in data:
+                data = data["http_body"]
+        else:
+            async with asyncio.timeout(15):
+                async with self._session.get(
+                    url, headers=self._headers, allow_redirects=False
+                ) as response:
+                    status = response.status
+                    headers = response.headers
+                    try:
+                        data = await response.json(content_type=None)
+                    except (aiohttp.ClientError, ValueError):
+                        data = None
 
-        async with self._session.get(url, headers=self._headers) as response:
-            status = response.status
-            # Error bodies have no documented content type, so don't let
-            # aiohttp reject one before we can read the message out of it.
-            try:
-                data = await response.json(content_type=None)
-            except (aiohttp.ClientError, ValueError):
-                data = None
-
+        code = self._error_code(data) if status == 200 else status
+        if code is None:
+            code = 200
+        if code == 401:
+            raise ApiAuthError("Invalid API token")
+        if code == 406 and fixture == "get_zones":
+            return code, data
+        if code != 200:
+            delay = retry_seconds(headers.get("Retry-After"))
+            invalid = (
+                isinstance(data, dict)
+                and str(data.get("message", "")).strip().lower() == "invalid account"
+            )
+            message = f"{fixture} failed ({code})"
+            if module_id is not None:
+                message += f" for module {module_id}"
+            if invalid:
+                message += ": Invalid account"
+            if code == 503 and invalid and "Retry-After" not in headers:
+                raise InstallationRejected(message, code)
+            if code in (429, 503):
+                delay = delay or 60
+                self.budget.defer(path, code, delay)
+            raise ApiError(message, code, delay)
         return status, data
 
     @staticmethod
-    async def _read_fixture(
-        fixture: str, module_id: int | None = None
-    ) -> tuple[int, Any]:
+    async def _read_fixture(fixture: str, module_id: int | None = None) -> tuple[int, Any]:
         """Load a mock response from ./mock.
 
         A per-module file (`get_zones.1007331.json`) wins over the shared
@@ -117,7 +179,7 @@ class EpluconApi:
             candidates.append(MOCK_DIR / f"{fixture}.{module_id}.json")
         candidates.append(MOCK_DIR / f"{fixture}.json")
 
-        path = next((c for c in candidates if c.is_file()), None)
+        path = await asyncio.to_thread(lambda: next((c for c in candidates if c.is_file()), None))
         if path is None:
             raise ApiError(
                 f"No mock fixture for {fixture}, expected one of: "
@@ -143,8 +205,7 @@ class EpluconApi:
                 status = int(raw_status)
             except (TypeError, ValueError):
                 raise ApiError(
-                    f"Mock fixture {path} has a non-numeric http_status "
-                    f"{raw_status!r}"
+                    f"Mock fixture {path} has a non-numeric http_status {raw_status!r}"
                 ) from None
 
         _LOGGER.debug("Serving mocked response from %s (HTTP %s)", path, status)
@@ -154,62 +215,53 @@ class EpluconApi:
         url = f"{self._base}/econtrol/modules"
         _LOGGER.debug("Fetching devices list: %s", url)
 
-        status, data = await self._request(url, "get_devices")
+        _, data = await self._request(url, "get_devices")
 
-        _LOGGER.debug("Devices raw response: %s", data)
-        items = self._payload(status, data, "Devices request")
-
+        items = self._payload(data, "Devices request")
         if not isinstance(items, list):
-            raise ApiError(f"Devices response has no 'data' list: {items!r}")
-
-        devices: list[DeviceDTO] = []
-
+            raise ApiError("Expected module list")
+        devices = []
         for item in items:
-            try:
-                devices.append(DeviceDTO(**item))
-            except Exception:
-                _LOGGER.exception("Failed to parse device DTO: %s", item)
-
-        _LOGGER.debug("Parsed %d Eplucon devices", len(devices))
+            if (
+                not isinstance(item, dict)
+                or type(item.get("id")) is not int
+                or not item.get("account_module_index")
+                or not item.get("type")
+            ):
+                _LOGGER.warning("Skipping module without identity")
+                continue
+            devices.append(
+                DeviceDTO(
+                    item["id"],
+                    item["account_module_index"],
+                    item.get("name") or item["type"],
+                    item["type"],
+                )
+            )
         return devices
-
 
     async def get_realtime_info(self, module_id: int) -> RealtimeInfoDTO:
         url = f"{self._base}/econtrol/modules/{module_id}/get_realtime_info"
         _LOGGER.debug("Fetching realtime info for %s: %s", module_id, url)
 
-        status, data = await self._request(url, "get_realtime_info", module_id)
+        _, data = await self._request(url, "get_realtime_info", module_id)
 
-        _LOGGER.debug("Realtime raw response for %s: %s", module_id, data)
-        payload = self._payload(status, data, "Realtime info request", module_id)
-
-        common = payload.get("common") if isinstance(payload, dict) else None
-        if not isinstance(common, dict):
-            raise ApiError(
-                f"Realtime info response for module {module_id} has no "
-                f"'common' object: {payload!r}"
-            )
-
-        return RealtimeInfoDTO(
-            common=CommonInfoDTO(**common), heatpump=payload.get("heatpump")
-        )
+        return realtime(self._payload(data, "Realtime info request"))
 
     async def get_heatpump_heatloading_status(self, module_id: int) -> HeatLoadingDTO:
         url = f"{self._base}/econtrol/modules/{module_id}/heatloading_status"
         _LOGGER.debug("Fetching heatloading status for %s: %s", module_id, url)
 
-        status, data = await self._request(url, "get_heatloading_status", module_id)
+        _, data = await self._request(url, "get_heatloading_status", module_id)
 
-        _LOGGER.debug("Heatloading raw response for %s: %s", module_id, data)
-        payload = self._payload(status, data, "Heatloading request", module_id)
-
-        if not isinstance(payload, dict):
-            raise ApiError(
-                f"Heatloading response for module {module_id} has no 'data' "
-                f"object: {payload!r}"
-            )
-
-        return HeatLoadingDTO(**payload)
+        payload = self._payload(data, "Heatloading request")
+        if not isinstance(payload, dict) or "heatloading_active" not in payload:
+            raise ApiError("Invalid heat loading data")
+        configs = payload.get("configurations")
+        return HeatLoadingDTO(
+            boolean(payload["heatloading_active"]),
+            {k: boolean(v) for k, v in configs.items()} if isinstance(configs, dict) else {},
+        )
 
     async def get_zones(self, module_id: int) -> list[ZoneDTO]:
         """Fetch the regulation zones / control panels of a zone controller.
@@ -221,61 +273,20 @@ class EpluconApi:
 
         status, data = await self._request(url, "get_zones", module_id)
 
-        _LOGGER.debug(
-            "Zones raw response for %s (HTTP %s): %s", module_id, status, data
-        )
-
-        message = data.get("message") if isinstance(data, dict) else None
-        error_code = self._error_code(data)
-
-        # A 406 is permanent: this module will never have zones. Retrying it
-        # or failing the whole coordinator refresh over it would both be
-        # disproportionate, so report "no zones" and warn once.
-        if HTTP_NOT_ACCEPTABLE in (status, error_code):
+        if status == HTTP_NOT_ACCEPTABLE:
             if module_id not in self._not_a_zone_controller:
                 self._not_a_zone_controller.add(module_id)
-                _LOGGER.warning(
-                    "Eplucon module %s does not expose zones, no zone entities "
-                    "will be created for it: %s",
-                    module_id,
-                    message or f"HTTP {HTTP_NOT_ACCEPTABLE} from {url}",
-                )
+                _LOGGER.warning("Eplucon module %s does not expose zones", module_id)
             return []
-
-        if status != 200:
-            if status in (401, 403):
-                raise ApiAuthError(
-                    f"Not authorized to read zones of module {module_id} "
-                    f"(HTTP {status})"
-                )
-            raise ApiError(
-                f"Zones request for module {module_id} failed with HTTP {status}"
-                + (f": {message}" if message else "")
-            )
-
-        self._validate_response(data)
-
-        if error_code is not None and error_code != 200:
-            raise ApiError(
-                f"Zones request for module {module_id} returned error_code "
-                f"{error_code}" + (f": {message}" if message else "")
-            )
-
-        items = data.get("data")
+        items = self._payload(data, "Zones request")
         if not isinstance(items, list):
-            raise ApiError(
-                f"Zones response for module {module_id} has no 'data' list: {items!r}"
-            )
-
+            raise ApiError("Expected zone list")
         zones: list[ZoneDTO] = []
         for item in items:
             try:
                 zones.append(self._parse_zone(item))
-            except ValueError as err:
-                # An entry we can't identify; no stacktrace needed for it.
-                _LOGGER.warning("Skipping unusable zone entry: %s", err)
-            except Exception:
-                _LOGGER.exception("Failed to parse zone DTO: %s", item)
+            except ValueError:
+                _LOGGER.warning("Skipping zone without valid identity")
 
         _LOGGER.debug("Parsed %d zones for module %s", len(zones), module_id)
         return zones
@@ -304,18 +315,16 @@ class EpluconApi:
         the top-level fields with it.
         """
         if not isinstance(item, dict):
-            raise ValueError(f"zone entry is not an object: {item!r}")
+            raise ValueError("Invalid zone")
 
         raw_id = item.get("id")
         if raw_id is None:
-            raise ValueError(f"zone entry has no id: {item}")
+            raise ValueError("Missing zone ID")
 
         try:
             zone_id = int(raw_id)
         except (TypeError, ValueError):
-            raise ValueError(
-                f"zone entry has a non-numeric id {raw_id!r}: {item}"
-            ) from None
+            raise ValueError(f"zone entry has a non-numeric id {raw_id!r}: {item}") from None
 
         zone = ZoneDTO(
             id=zone_id,
@@ -345,6 +354,21 @@ class EpluconApi:
         if not isinstance(flags, dict):
             flags = {}
 
+        mode = parsed.get("mode") if isinstance(parsed, dict) else None
+        if not isinstance(mode, dict):
+            mode = {}
+        if (
+            "current_temperature" not in item
+            and (value := number(z.get("currentTemperature"))) is not None
+        ):
+            zone.current_temperature = value / 10
+        if (
+            "set_temperature" not in item
+            and (value := number(z.get("setTemperature", mode.get("setTemperature")))) is not None
+        ):
+            zone.set_temperature = value / 10
+        if "mode" not in item:
+            zone.mode = mode.get("mode")
         zone.humidity = z.get("humidity")
         zone.battery_level = z.get("batteryLevel")
         zone.signal_strength = z.get("signalStrength")
@@ -355,49 +379,144 @@ class EpluconApi:
 
         return zone
 
-    def _payload(
-        self, status: int, data: Any, what: str, module_id: int | None = None
-    ) -> Any:
-        """Check a portal response envelope and return its `data` member.
-
-        The portal reports most failures with `auth: true` and no `data`,
-        only a `message` and a non-200 `error_code` (for example
-        `{"auth": true, "message": "Invalid account", "error_code": 400}`).
-        Such a body used to be indexed as if it were a success and escaped
-        as a bare KeyError; report it as an ApiError carrying the portal's
-        message instead.
-        """
-        subject = f"{what} for module {module_id}" if module_id is not None else what
-
-        if status in (401, 403):
-            raise ApiAuthError(f"{subject} was not authorized (HTTP {status})")
-
-        self._validate_response(data)
-
-        message = data.get("message")
-        error_code = self._error_code(data)
-        detail = f": {message}" if message else ""
-
-        if status != 200:
-            raise ApiError(f"{subject} failed with HTTP {status}{detail}")
-
-        if error_code is not None and error_code != 200:
-            raise ApiError(
-                f"{subject} returned error_code {error_code}{detail}"
-            )
-
+    @staticmethod
+    def _payload(data: Any, what: str, *, require_auth: bool = True) -> Any:
+        if not isinstance(data, dict):
+            raise ApiError(f"{what} returned invalid JSON")
+        if data.get("auth") is False:
+            raise ApiAuthError("Authentication failed")
+        if require_auth and data.get("auth") is not True:
+            raise ApiError(f"{what} missing auth")
         if "data" not in data:
-            raise ApiError(f"{subject} returned no data{detail}")
-
+            raise ApiError(f"{what} returned no data")
         return data["data"]
 
-    @staticmethod
-    def _validate_response(response: Any) -> None:
-        if not isinstance(response, dict):
-            raise ApiError("Invalid API response type")
+    async def _read(self, path, fixture, resource_id=None, **params):
+        query = urlencode({key: value for key, value in params.items() if value is not None})
+        url = f"{self._base}/{path}"
+        if query:
+            url += f"?{query}"
+        _, body = await self._request(url, fixture, resource_id)
+        return self._payload(body, fixture, require_auth=False)
 
-        if "auth" not in response:
-            raise ApiError("Missing 'auth' field in API response")
+    async def account_type(self) -> str:
+        data = await self._read("account/info", "account")
+        if not isinstance(data, dict) or data.get("account_type") not in (
+            "customer",
+            "dealer",
+            "subdealer",
+        ):
+            raise ApiError("Invalid account type")
+        return data["account_type"]
 
-        if response["auth"] is not True:
-            raise ApiAuthError("Authentication failed")
+    async def customers(self):
+        rows = _rows(await self._read("customer", "customers"))
+        return [(row["id"], row.get("deb_nr")) for row in rows if type(row.get("id")) is int]
+
+    async def get_connect_devices(self, customer_id=None):
+        path = _customer_prefix(customer_id) + "devices"
+        return _rows(await self._read(path, "connect_devices", customer_id))
+
+    async def connect_statistics(
+        self, kind, device_id, customer_id=None, *, view="last", start=None, end=None
+    ):
+        if not isinstance(kind, str) or not re.fullmatch("[a-z0-9_]+", kind):
+            raise ValueError("Invalid Connect type")
+        suffix = {"last": "/last", "summary": "", "detail": "/detail"}[view]
+        path = f"{_customer_prefix(customer_id)}devices/{kind}/{_id(device_id)}/statistics{suffix}"
+        data = await self._read(path, f"connect_{view}", device_id, **{"from": start, "to": end})
+        if view == "last":
+            if data is not None and not isinstance(data, dict):
+                raise ApiError("Invalid latest reading")
+            return data
+        return _rows(data)
+
+    async def module_history(self, module_id, period="day", month=None, year=None):
+        if period not in ("day", "month", "year") or (month is None) != (year is None):
+            raise ValueError("Select both month and year or neither")
+        path = f"econtrol/modules/{_id(module_id)}/statistics"
+        data = await self._read(
+            path, "module_history", module_id, range=period, month=month, year=year
+        )
+        if data == []:
+            return []
+        if not isinstance(data, dict) or "data" not in data:
+            raise ApiError("Invalid controller history")
+        return [] if data["data"] is None else _rows(data["data"])
+
+    async def monthly_energy(self, module_id, year, month=None):
+        path = f"econtrol/modules/{_id(module_id)}/heatpump_energy_statistics"
+        return _rows(
+            await self._read(
+                path,
+                "monthly_energy",
+                module_id,
+                range="month" if month is not None else "year",
+                month=month,
+                year=year,
+            )
+        )
+
+    async def get_solax_devices(self):
+        return _rows(await self._read("solax", "solax_devices"))
+
+    async def solax_latest(self, device_id):
+        data = await self._read(f"solax/{_id(device_id)}/realtime_info", "solax_latest", device_id)
+        if data is not None and not isinstance(data, dict):
+            raise ApiError("Invalid Solax reading")
+        return data
+
+    async def solax_forecast(self, device_id):
+        data = await self._read(
+            f"solax/{_id(device_id)}/expected_energy_delivery", "solax_forecast", device_id
+        )
+        if not isinstance(data, dict) or str(data.get("unit")).lower() != "kwh":
+            raise ApiError("Unexpected Solax forecast unit")
+        return number(data.get("value"))
+
+    async def solax_history(self, device_id, month=None, year=None):
+        if (month is None) != (year is None):
+            raise ValueError("Select both month and year or neither")
+        return _rows(
+            await self._read(
+                f"solax/{_id(device_id)}/statistics",
+                "solax_history",
+                device_id,
+                timeperiod="month" if month is not None else "prev-week",
+                month=month,
+                year=year,
+            )
+        )
+
+    async def battery_report(self, device_id, date):
+        return _rows(
+            await self._read(
+                f"solax/{_id(device_id)}/charge_discharge_report",
+                "battery_report",
+                device_id,
+                date=date,
+            )
+        )
+
+    async def weather(self, start, end, town=None):
+        return _rows(
+            await self._read(
+                "weather/weather/get", "weather", date_from=start, date_till=end, town=town or None
+            )
+        )
+
+
+def _id(value):
+    if type(value) is not int or value <= 0:
+        raise ValueError("Invalid resource ID")
+    return value
+
+
+def _customer_prefix(customer_id):
+    return "" if customer_id is None else f"customer/{_id(customer_id)}/"
+
+
+def _rows(data):
+    if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+        raise ApiError("Expected a list of readings")
+    return data

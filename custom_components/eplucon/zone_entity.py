@@ -4,6 +4,7 @@ import logging
 from collections.abc import Iterable, Iterator
 from typing import Optional
 
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, MANUFACTURER, ZONE_CONTROLLER_TYPES
@@ -78,10 +79,19 @@ class EpluconZoneEntity(CoordinatorEntity):
     @property
     def device_info(self) -> dict:
         """Return per-zone device info, linked to the controller module."""
+        link = {"via_device": (DOMAIN, self._module_index)}
+        if (hass := getattr(self.coordinator, "hass", None)) is not None and hasattr(
+            dr.DeviceRegistry, "async_get_device_by_identifier"
+        ):
+            parent = dr.async_get(hass).async_get_device_by_identifier(
+                (DOMAIN, self._module_index), self.coordinator.config_entry.entry_id
+            )
+            if parent:
+                link = {"via_device_id": parent.id}
         return {
             "identifiers": {(DOMAIN, f"{self._module_index}_zone_{self._zone_id}")},
             "name": self._zone_name,
             "manufacturer": MANUFACTURER,
             "model": "Zone control panel",
-            "via_device": (DOMAIN, self._module_index),
+            **link,
         }
