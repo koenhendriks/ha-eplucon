@@ -55,10 +55,10 @@ class EpluconZoneBinarySensorEntity(EpluconZoneEntity, BinarySensorEntity):
     """A read-only binary sensor for a single regulation zone."""
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         zone = self.zone
-        if zone is None:
-            return False
+        if zone is None or not self.entity_description.exists_fn(zone):
+            return None
         return bool(self.entity_description.value_fn(zone))
 
 
