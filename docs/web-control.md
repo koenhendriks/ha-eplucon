@@ -96,6 +96,7 @@ against its bounds and options before anything is sent.
 
 | Key | Code | Block type | Type | Portal label | Values (as observed) |
 |---|---|---|---|---|---|
+| `indoor_temperature` | 5703 | module | 2 | Ingestelde temp. | Use the dialog bounds |
 | `indoor_temperature` | 5704 | module | 2 | Kamer ingestelde temp. | 10-30 °C, step 0.1 |
 | `boiler_temperature` | 5700 | module | 1 | Ingestelde temp. WW | 0-65 °C, step 1 |
 | `warm_water_active` | 5711 | module | 10 | WW | 1 on, 0 off |
@@ -108,6 +109,14 @@ against its bounds and options before anything is sent.
 | `cooling_active` | 5817 | menu | 10 | Koeling | 1 on, 0 off |
 | `stop_passive_cooling_below` | 5901 | menu | 2 | Stop passief koeling onder | 0-35 °C, step 0.1 |
 | `stop_active_cooling_below` | 5818 | menu | 2 | Stop actief koeling onder | 0-35 °C, step 0.1 |
+
+The room setpoint varies by heat pump ([#49](https://github.com/koenhendriks/ha-eplucon/issues/49)).
+Both dialogs can open for the same module. Before reading or changing the room
+target, the integration requests `/e-control/ajax/dashboard` with that module's
+`account_module_index`. It reads the module tile's `data-id` from the HTML in
+`dashboardtiles`. The form must have the same `ido` and target the same module.
+If neither or both room tiles appear, the integration skips the room control
+and leaves the other controls available. It never writes to both dialogs.
 
 The five `module` settings are tiles on the heat pump dashboard
 (`/e-control/heatpump`, loaded from `GET /e-control/ajax/dashboard`); the

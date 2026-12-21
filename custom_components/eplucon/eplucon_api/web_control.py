@@ -19,6 +19,7 @@ import struct
 import time
 from dataclasses import dataclass, field
 from html import unescape
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
@@ -223,6 +224,18 @@ def _number(raw: str | None) -> float | None:
         return None
 
 
+class _RoomTiles(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.codes: set[str] = set()
+
+    def handle_starttag(self, tag, attrs):
+        tile = dict(attrs)
+        code = tile.get("data-id")
+        if tile.get("data-blocktype") == "module" and code in ("5703", "5704"):
+            self.codes.add(code)
+
+
 def parse_modal(key: str, html: str) -> ControlState:
     """Read a settings dialog: where it posts, its fields and current value."""
     form = re.search(r"<form\b[^>]*>", html)
@@ -392,7 +405,14 @@ class EpluconWebControl:
         """Every known setting of one heat pump, read from its dialogs."""
         states = {}
         for key in CONTROLS:
-            states[key] = await self.async_get_state(module_index, key)
+            try:
+                states[key] = await self.async_get_state(module_index, key)
+            except (WebControlAuthError, WebControlModuleUnknown):
+                raise
+            except (WebControlError, aiohttp.ClientError, TimeoutError) as err:
+                if key != "indoor_temperature":
+                    raise
+                _LOGGER.debug("Room temperature control unavailable: %s", err)
         return states
 
     async def async_get_state(self, module_index: str, key: str) -> ControlState:
@@ -406,8 +426,16 @@ class EpluconWebControl:
         spec = CONTROLS[key]
         if self._mock:
             return await self._mock_state(module_index, spec)
+        if key == "indoor_temperature":
+            spec = await self._room_control(module_index)
         html = await self._modal_html(module_index, spec)
-        return parse_modal(key, html)
+        state = parse_modal(key, html)
+        if key == "indoor_temperature" and (
+            dict(state.fields).get("ido") != spec.code
+            or URL(state.action).query.get("account_module_index") != module_index
+        ):
+            raise WebControlError("Room temperature dialog does not match the dashboard")
+        return state
 
     async def async_get_zone_states(self, module_index: str) -> dict[str, ControlState]:
         """The setpoint of every zone of one zone controller, from its zones page."""
@@ -449,7 +477,7 @@ class EpluconWebControl:
             (name, formatted if name == state.value_field else val)
             for name, val in state.fields
         ]
-        form = aiohttp.FormData()
+        form = aiohttp.FormData(default_to_multipart=key == "indoor_temperature")
         for name, val in fields:
             form.add_field(name, val)
         # The browser adds these two copies of the form as well.
@@ -486,10 +514,26 @@ class EpluconWebControl:
             raise WebControlError(f"Saving {key} was refused: {message}")
         return state
 
-    async def _modal_html(self, module_index: str, spec: ControlSpec) -> str:
-        url = f"{self._portal}/e-control/ajax/modal/{spec.code}"
-        params = {"blockType": spec.block_type, "account_module_index": module_index}
+    async def _room_control(self, module_index: str) -> ControlSpec:
+        # Both dialogs can accept a save. Only the dashboard tells us which
+        # one controls this module, so never probe by writing to both.
+        html = await self._ajax_html(
+            "dashboard", {"account_module_index": module_index}, "dashboardtiles"
+        )
+        tiles = _RoomTiles()
+        tiles.feed(html)
+        tiles.close()
+        if len(tiles.codes) != 1:
+            raise WebControlError("Cannot identify the room temperature tile")
+        return ControlSpec("indoor_temperature", tiles.codes.pop(), "module")
 
+    async def _modal_html(self, module_index: str, spec: ControlSpec) -> str:
+        params = {"blockType": spec.block_type, "account_module_index": module_index}
+        return await self._ajax_html(f"modal/{spec.code}", params, "html")
+
+    async def _ajax_html(self, path: str, params: dict[str, str], field: str) -> str:
+        url = f"{self._portal}/e-control/ajax/{path}"
+        module_index = params["account_module_index"]
         for attempt in (1, 2):
             async with self._lock:
                 async with self._session.get(url, params=params, headers=XHR_HEADERS) as response:
@@ -500,8 +544,8 @@ class EpluconWebControl:
             except ValueError:
                 data = None
 
-            if status == 200 and isinstance(data, dict) and isinstance(data.get("html"), str):
-                return data["html"]
+            if status == 200 and isinstance(data, dict) and isinstance(data.get(field), str):
+                return data[field]
 
             # Seen for a module of another account and for a made-up index;
             # the session itself is fine, so logging in again won't help.
@@ -511,16 +555,12 @@ class EpluconWebControl:
                 )
 
             if attempt == 2 or status not in (200, 401, 419):
-                raise WebControlError(
-                    f"Reading {spec.key} failed with HTTP {status}: {str(data)[:200]}"
-                )
+                raise WebControlError(f"Reading {path} failed with HTTP {status}")
 
             # 401 means no session, a JSON error without a dialog means the
             # session still waits for its 2FA code. Either way: log in again.
             _LOGGER.debug(
-                "Web control session not usable (HTTP %s: %s), logging in again",
-                status,
-                data,
+                "Web control session not usable (HTTP %s), logging in again", status
             )
             async with self._lock:
                 await self._login()
