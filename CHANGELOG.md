@@ -6,14 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.2.0](https://github.com/koenhendriks/ha-eplucon/releases/2.2.0) - 2026-12-21
+
+This release adds support for TH-Touch 2.0 and fixes room temperature changes on heat pumps that use a different control in the Eplucon portal. **Your existing settings, entity IDs and custom names are preserved.** The new data sources are off by default.
+
 ### Added
-* TH-Touch 2.0 heat pump readings, program indicators and group demand sensors.
-* Optional Connect, Solax, hourly weather and monthly heat pump energy readings, plus a read-only report action.
-* API token exchange at setup, token replacement, zone fault diagnostics and automatic discovery of late readings.
+* ([#55](https://github.com/koenhendriks/ha-eplucon/pull/55)) Home Assistant now detects both generations of heat pump controllers. On TH-Touch 2.0 you can see which program is running, when the heat pump is defrosting and which groups are asking for heating or cooling. New zone diagnostics flag lost communication and faulty sensors.
+* ([#55](https://github.com/koenhendriks/ha-eplucon/pull/55)) Under **Configure > Optional data sources**, you can add Eplucon Connect devices, Solax readings and tomorrow's solar forecast, or the hourly outdoor temperature for your town. You can also enable sensors for last month's electricity use, heat and cooling. The new `eplucon.get_report` action lets automations request historical readings.
+* ([#55](https://github.com/koenhendriks/ha-eplucon/pull/55)) You can now request an API token with your portal login during setup. If your token stops working, Home Assistant prompts you to replace it without removing the integration.
+
+### Changed
+* ([#55](https://github.com/koenhendriks/ha-eplucon/pull/55)) New installations check heat pump readings every 60 seconds. Existing installations keep their configured interval. Zone readings follow the portal's 15-minute refresh cycle.
 
 ### Fixed
-* Preserve zero readings and report missing values as unknown. Keep healthy modules updating during individual outages.
-* Respect portal retry delays and distinguish temporary failures, installation access problems and invalid API tokens.
+* ([#56](https://github.com/koenhendriks/ha-eplucon/pull/56)) On some heat pumps, changing the room temperature in Home Assistant appeared to work but left the target unchanged in the portal. The thermostat and target temperature number now use the room control shown on each heat pump's dashboard. Thanks to [@sytsehub](https://github.com/sytsehub) for the working example in [#49](https://github.com/koenhendriks/ha-eplucon/issues/49).
+* ([#53](https://github.com/koenhendriks/ha-eplucon/pull/53)) A zone's **Call for Heat** sensor now shows *unknown* when the portal leaves out the relay state. This prevents automations from treating missing data as a signal that heating has stopped. By [@OpenDeernet](https://github.com/OpenDeernet)
+* ([#55](https://github.com/koenhendriks/ha-eplucon/pull/55)) A real zero stays zero, and missing readings show as *unknown*. Sensors and zones that first report after startup now appear without a reload. If one module or reading fails, the others keep updating. The integration also respects the portal's waiting time before retrying.
+
+Thanks to [@koenhendriks](https://github.com/koenhendriks) for the API update, the room temperature fix and the [test dependency fix](https://github.com/koenhendriks/ha-eplucon/pull/54).
 
 ## [2.1.3](https://github.com/koenhendriks/ha-eplucon/releases/2.1.3) - 2026-12-17
 
